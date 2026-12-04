@@ -9137,6 +9137,26 @@ function toggleReportArchive(type){
 }
 
 let remoteCompletedPlayoffCampaigns = null;
+let remoteActivePlayoffCampaigns = null;
+let playoffCampaignStarting = false;
+let playoffMatchSaving = false;
+async function refreshRemotePlayoffCampaigns(){
+  const {data,error} = await fetchAllOlympusRows(() => supabaseClient.from("playoff_campaigns")
+    .select("id,season_id,division,started_at,ended_at,total_games,status,match_ids").order("id"));
+  if(error) throw error;
+  const events = (data || []).map(row => {
+    const season = Object.keys(remoteSeasonIds).find(key => String(remoteSeasonIds[key]) === String(row.season_id));
+    const matchIds = (row.match_ids || []).map(String);
+    const dates = (seasonData[season]?.matches || []).filter(m => matchIds.includes(String(m.id))).map(m => m.date).sort();
+    return {id:`remote-playoff-${row.id}`,remoteId:row.id,season,division:`Division ${row.division}`,
+      name:`Division ${row.division} Playoffs`,totalGames:Number(row.total_games),
+      startDate:dates[0] || String(row.started_at || "").slice(0,10),
+      endDate:dates[dates.length-1] || String(row.ended_at || "").slice(0,10),
+      status:row.status === "completed" ? "archived" : "active",matchIds};
+  }).filter(event => event.season);
+  remoteCompletedPlayoffCampaigns = events.filter(e => e.status === "archived");
+  remoteActivePlayoffCampaigns = events.filter(e => e.status === "active");
+}
 function allPlayoffEventsForSeason(season){
   const legacyRaw = PLAYOFF_EVENTS[season];
   const legacy = !legacyRaw ? [] : (Array.isArray(legacyRaw) ? legacyRaw : [legacyRaw]);
@@ -10013,14 +10033,27 @@ async function finishMatch(){
     ? captureAchievementUnlockState()
     : null;
 
+  if(playoffMatchSaving) return;
+  playoffMatchSaving = true;
   try{
-    await saveMatchToSupabase(pendingMatch,savedSeason);
+    if(!wasEditing && String(pendingMatch.type).toLowerCase() === "playoffs"){
+      await refreshRemotePlayoffCampaigns();
+      const event = playoffEventForSeason(savedSeason);
+      const alreadyLinked = (remoteCompletedPlayoffCampaigns || []).some(e => e.matchIds.includes(String(savedId)));
+      if(!event && !alreadyLinked) throw new Error("Start a playoff campaign before recording a new playoff match.");
+      await saveMatchToSupabase(pendingMatch,savedSeason);
+      const {error} = await supabaseClient.rpc("link_olympus_playoff_match",{p_match_id:Number(savedId),p_campaign_id:event?.remoteId ?? null});
+      if(error) throw error;
+      await refreshRemotePlayoffCampaigns();
+    }else{
+      await saveMatchToSupabase(pendingMatch,savedSeason);
+    }
   }catch(error){
     console.error("Online match save failed:",error);
-    el("playerError").textContent = "The match could not be saved online. Please try again.";
+    el("playerError").textContent = "Save not fully confirmed. Retry this same match without closing the form. " + (error.message || "");
     el("playerError").classList.add("show");
     return;
-  }
+  }finally{ playoffMatchSaving = false; }
 
   if(wasEditing){
 
@@ -10035,7 +10068,7 @@ async function finishMatch(){
 
   }else{
 
-    seasonData[savedSeason].matches.unshift(pendingMatch);
+    if(!seasonData[savedSeason].matches.some(m => String(m.id) === String(savedId))) seasonData[savedSeason].matches.unshift(pendingMatch);
   }
 
   saveSeasonData();
@@ -10527,9 +10560,7 @@ function savePlayoffCampaigns(){
 let playoffCountdownTimer = null;
 
 function playoffEventForSeason(season){
-  return [...customPlayoffCampaigns]
-    .filter(event => event.season === season && event.status === "active")
-    .sort((a,b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))[0] || null;
+  return (remoteActivePlayoffCampaigns || []).find(event => event.season === season) || null;
 }
 
 function isPlayoffMatchForEvent(match,event){
@@ -10575,42 +10606,27 @@ async function startPlayoffCampaign(){
     el("beginPlayoffsError").textContent = "Choose between 1 and 100 playoff games.";
     return;
   }
-  const existingIds = (seasonData[activeSeason]?.matches || []).map(m => Number(m.id || 0)).filter(Number.isFinite);
-  const campaign = {
-    id:`${activeSeason.toLowerCase()}-${Date.now()}`,
-    season:activeSeason,
-    division,
-    name:`${division} Playoffs`,
-    totalGames,
-    startDate:localDate(),
-    startAfterId:existingIds.length ? Math.max(...existingIds) : 0,
-    status:"active",
-    createdAt:Date.now()
-  };
-  customPlayoffCampaigns.push(campaign);
-  seasonData[activeSeason].playoffGames = totalGames;
-  savePlayoffCampaigns();
-  saveSeasonData();
+  if(playoffCampaignStarting) return;
+  playoffCampaignStarting = true;
+  const season = activeSeason;
   try{
     await ensureRemoteLookups();
-    const seasonId = remoteSeasonIds[activeSeason];
-    if(seasonId){
-      await supabaseClient.from("seasons").update({playoff_games:totalGames}).eq("id",seasonId);
-    }
-  }catch(error){ console.warn("Playoff game count could not be synced:",error); }
-  closeBeginPlayoffsModal();
-  renderEverything();
-}
-
-function archiveCompletedPlayoffCampaign(event,matches){
-  if(!event || event.status !== "active" || matches.length < Number(event.totalGames || 0)) return false;
-  const last = matches[Math.min(matches.length,Number(event.totalGames))-1];
-  event.status = "archived";
-  event.endDate = last?.date || localDate();
-  event.endMatchId = Number(last?.id || 0);
-  event.completedAt = Date.now();
-  savePlayoffCampaigns();
-  return true;
+    await refreshRemotePlayoffCampaigns();
+    if(playoffEventForSeason(season)) throw new Error("A campaign is already active.");
+    const seasonId = remoteSeasonIds[season];
+    if(!seasonId) throw new Error("Season missing online.");
+    const {error} = await supabaseClient.from("playoff_campaigns").insert({
+      season_id:String(seasonId),division:Number(division.replace(/\D/g,"")),
+      started_at:new Date().toISOString(),total_games:totalGames,status:"active",match_ids:[]
+    });
+    if(error) throw error;
+    await refreshRemotePlayoffCampaigns();
+    closeBeginPlayoffsModal();
+    renderEverything();
+  }catch(error){
+    console.error(error);
+    el("beginPlayoffsError").textContent = "Campaign could not be confirmed online. Refresh before retrying.";
+  }finally{ playoffCampaignStarting = false; }
 }
 
 function renderPlayoffTracker(){
@@ -10622,6 +10638,7 @@ function renderPlayoffTracker(){
   }
 
   const event = playoffEventForSeason(activeSeason);
+  if(remoteActivePlayoffCampaigns === null){ host.innerHTML = `<div class="playoff-start-card">Playoff tracker unavailable. Refresh to reconnect.</div>`; return; }
   if(!event){
     host.innerHTML = isOwner ? `<div class="playoff-start-card">
       <div class="playoff-start-title">🏆 Playoffs</div>
@@ -10633,16 +10650,6 @@ function renderPlayoffTracker(){
 
   const matches = playoffMatchesForEvent(activeSeason,event).slice(0,event.totalGames);
   const played = matches.length;
-  if(archiveCompletedPlayoffCampaign(event,matches)){
-    host.innerHTML = `<div class="playoff-start-card">
-      <div class="playoff-start-title">🏆 ${escapeHTML(event.name)} complete</div>
-      <div class="playoff-start-copy">The full campaign report has been moved to More → Playoffs History.</div>
-      ${isOwner ? `<button class="playoff-start-button" onclick="openBeginPlayoffsModal()">+ Begin New Playoffs</button>` : ""}
-    </div>`;
-    renderPlayoffHistoryPage();
-    return;
-  }
-
   const remaining = Math.max(0,event.totalGames - played);
   const wins = matches.filter(m => m.result === "W").length;
   const losses = matches.filter(m => m.result === "L").length;
@@ -14122,25 +14129,8 @@ async function loadRemoteData(){
     seasonData = remoteData;
     saveSeasonData();
 
-    try{
-      const {data,error} = await fetchAllOlympusRows(() => supabaseClient
-        .from("playoff_campaigns")
-        .select("id,season_id,division,started_at,ended_at,total_games,status,match_ids")
-        .eq("status","completed").order("id"));
-      if(error) throw error;
-      remoteCompletedPlayoffCampaigns = (data || []).map(row => {
-        const season = seasonById[String(row.season_id)];
-        const matchIds = (row.match_ids || []).map(String);
-        const dates = (remoteData[season]?.matches || []).filter(m => matchIds.includes(String(m.id))).map(m => m.date).sort();
-        return {id:`remote-playoff-${row.id}`,season,division:`Division ${row.division}`,
-          name:`Division ${row.division} Playoffs`,totalGames:Number(row.total_games),
-          startDate:dates[0] || String(row.started_at || "").slice(0,10),
-          endDate:dates[dates.length-1] || String(row.ended_at || "").slice(0,10),
-          status:"archived",matchIds};
-      }).filter(event => event.season);
-    }catch(error){
-      console.warn("Playoff history could not be loaded:",error);
-    }
+    try{ await refreshRemotePlayoffCampaigns(); }
+    catch(error){ console.warn("Playoff history could not be loaded:",error); remoteActivePlayoffCampaigns = null; }
 
     await loadDraftData();
     await loadDivisionProgress();
