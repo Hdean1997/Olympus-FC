@@ -8447,24 +8447,24 @@ async function loadEaMatchCentre(force){
   sub.textContent="Reading the separate EA import tables.";
 
   try{
-    const {data:matches,error:matchError}=await supabaseClient
+    const {data:matches,error:matchError}=await fetchAllOlympusRows(() => supabaseClient
       .from("ea_matches")
       .select("match_id,played_at,opponent_name,olympus_goals,opponent_goals,result,match_type,imported_at")
-      .order("played_at",{ascending:false})
-      .range(0,999);
+      .order("played_at",{ascending:false}).order("match_id"));
     if(matchError) throw matchError;
 
     const matchRows=matches||[];
     const ids=matchRows.map(m=>m.match_id).filter(Boolean);
     let playerRows=[];
 
-    if(ids.length){
-      const {data,error}=await supabaseClient
+    for(let offset=0;offset<ids.length;offset+=50){
+      const batchIds=ids.slice(offset,offset+50);
+      const {data,error}=await fetchAllOlympusRows(() => supabaseClient
         .from("ea_player_match_stats")
         .select("match_id,gamertag,olympus_player_name,position,goals,assists,rating,passes_made,pass_attempts,shots,tackles_made,tackle_attempts,ea_motm,aggregate_0,aggregate_1,aggregate_2,aggregate_3,raw_data")
-        .in("match_id",ids);
+        .in("match_id",batchIds).order("match_id").order("gamertag"));
       if(error) throw error;
-      playerRows=data||[];
+      playerRows.push(...(data||[]));
     }
 
     eaMatchCentreRows=matchRows;
@@ -13914,6 +13914,19 @@ async function ensureRemoteLookups(){
   (playerRows || []).forEach(row => { remotePlayerIds[row.player_key] = Number(row.id); });
 }
 
+// Read complete result sets without exceeding the Data API row limit.
+async function fetchAllOlympusRows(buildQuery){
+  const pageSize = 500;
+  const rows = [];
+  for(let offset = 0; ; offset += pageSize){
+    const {data,error} = await buildQuery().range(offset,offset + pageSize - 1);
+    if(error) return {data:null,error};
+    const page = data || [];
+    rows.push(...page);
+    if(page.length < pageSize) return {data:rows,error:null};
+  }
+}
+
 async function loadRemoteData(){
   if(!supabaseClient) return;
 
@@ -13946,16 +13959,17 @@ async function loadRemoteData(){
     if(seasonError) throw seasonError;
 
     loadStage = "matches";
-    const {data:matches,error:matchError} = await supabaseClient
+    const {data:matches,error:matchError} = await fetchAllOlympusRows(() => supabaseClient
       .from("matches")
       .select("id,season_id,opponent,match_date,match_type,olympus_score,opponent_score,matchday_session_id,created_at")
-      .order("id",{ascending:false});
+      .order("id",{ascending:false}));
     if(matchError) throw matchError;
 
     loadStage = "player performances";
-    const {data:performances,error:perfError} = await supabaseClient
+    const {data:performances,error:perfError} = await fetchAllOlympusRows(() => supabaseClient
       .from("player_performances")
-      .select("id,match_id,player_id,played,goals,assists,rating,potm,position");
+      .select("id,match_id,player_id,played,goals,assists,rating,potm,position")
+      .order("id",{ascending:true}));
     if(perfError) throw perfError;
 
     // Matchday/reporting features are useful but non-core. If one of these
@@ -13966,10 +13980,10 @@ async function loadRemoteData(){
     let potnVoteRows = [];
 
     try{
-      const {data,error} = await supabaseClient
+      const {data,error} = await fetchAllOlympusRows(() => supabaseClient
         .from("matchday_sessions")
         .select("id,season_id,session_date,status,created_by,started_at,ended_at")
-        .order("id",{ascending:false});
+        .order("id",{ascending:false}));
       if(error) throw error;
       sessionRows = data || [];
     }catch(error){
@@ -13977,9 +13991,10 @@ async function loadRemoteData(){
     }
 
     try{
-      const {data,error} = await supabaseClient
+      const {data,error} = await fetchAllOlympusRows(() => supabaseClient
         .from("matchday_session_players")
-        .select("session_id,player_id,position");
+        .select("session_id,player_id,position")
+        .order("session_id").order("player_id"));
       if(error) throw error;
       sessionPlayerRows = data || [];
     }catch(error){
@@ -13987,9 +14002,10 @@ async function loadRemoteData(){
     }
 
     try{
-      const {data,error} = await supabaseClient
+      const {data,error} = await fetchAllOlympusRows(() => supabaseClient
         .from("matchday_potn_votes")
-        .select("id,session_id,voter_player_id,voted_for_player_id,created_at");
+        .select("id,session_id,voter_player_id,voted_for_player_id,created_at")
+        .order("id"));
       if(error) throw error;
       potnVoteRows = data || [];
     }catch(error){
@@ -15215,13 +15231,13 @@ async function revealMyDraftPlayer(){
 async function loadDraftData(){
   if(!supabaseClient)return;
   try{
-    const {data:sessions,error:e1}=await supabaseClient.from("draft_sessions").select("id,matchday_session_id,season,status,created_at,chip_window_opened,chip_window_started_at,chip_window_ends_at").order("created_at",{ascending:false});
+    const {data:sessions,error:e1}=await fetchAllOlympusRows(() => supabaseClient.from("draft_sessions").select("id,matchday_session_id,season,status,created_at,chip_window_opened,chip_window_started_at,chip_window_ends_at").order("created_at",{ascending:false}).order("id"));
     if(e1)throw e1;
-    const {data:assignments,error:e2}=await supabaseClient.from("draft_assignments").select("id,draft_session_id,participant_player_id,drafted_player_id,revealed,revealed_at,points,created_at").order("created_at",{ascending:false});
+    const {data:assignments,error:e2}=await fetchAllOlympusRows(() => supabaseClient.from("draft_assignments").select("id,draft_session_id,participant_player_id,drafted_player_id,revealed,revealed_at,points,created_at").order("created_at",{ascending:false}).order("id"));
     if(e2)throw e2;
     draftSessions=(sessions||[]).map(r=>({id:r.id,matchdaySessionId:String(r.matchday_session_id),season:r.season||"FC27",status:r.status||"locked",createdAt:r.created_at||null,chipWindowOpened:!!r.chip_window_opened,chipWindowStartedAt:r.chip_window_started_at||null,chipWindowEndsAt:r.chip_window_ends_at||null}));
     draftAssignments=(assignments||[]).map(r=>({id:r.id,draftSessionId:r.draft_session_id,participantPlayerId:r.participant_player_id,draftedPlayerId:r.drafted_player_id,revealed:Boolean(r.revealed),revealedAt:r.revealed_at||null,points:Number(r.points||0),createdAt:r.created_at||null}));
-    const {data:chipRows,error:e3}=await supabaseClient.from("draft_chip_uses").select("id,draft_session_id,participant_player_id,chip_type,used_at,target_participant_player_id").order("used_at",{ascending:false});
+    const {data:chipRows,error:e3}=await fetchAllOlympusRows(() => supabaseClient.from("draft_chip_uses").select("id,draft_session_id,participant_player_id,chip_type,used_at,target_participant_player_id").order("used_at",{ascending:false}).order("id"));
     if(e3)throw e3;
     draftChipUses=(chipRows||[]).map(r=>({id:r.id,draftSessionId:r.draft_session_id,participantPlayerId:r.participant_player_id,chipType:r.chip_type,usedAt:r.used_at,targetParticipantPlayerId:r.target_participant_player_id||null}));
   }catch(error){console.warn("Draft data could not be loaded:",error);}
