@@ -6830,13 +6830,12 @@ const PLAYER_PROFILE_IMAGES = {
 };
 
 const FC27_PASSING = {
-  // Verified in-game Club Squad snapshot — 4 Dec 2026.
-  // Passing only: appearances, goals, assists, ratings and POTM remain untouched.
-  tyrone:{passes:5658,passCompletion:82},
-  baganor:{passes:2958,passCompletion:75},
-  deano:{passes:3594,passCompletion:86},
+  // Completed passes updated from EA through 10 Dec 2026; percentages estimated from rounded 4 Dec snapshot.
+  tyrone:{passes:6052,passCompletion:82},
+  baganor:{passes:3113,passCompletion:75},
+  deano:{passes:3898,passCompletion:86},
   kenny:{passes:840,passCompletion:83},
-  juanny:{passes:845,passCompletion:85}
+  juanny:{passes:928,passCompletion:85}
 };
 
 const FC26_BASELINE = {
@@ -6855,6 +6854,18 @@ const FC26_BASELINE = {
 // These figures are for session reports/records only; FC26_BASELINE already
 // contains the latest cumulative passing totals and must not be added again.
 const MATCHDAY_PASSING = [
+  {
+    season:"FC27",
+    sessionDate:"2026-12-10",
+    // EA match-level passing totals.
+    passes:{tyrone:178,baganor:89,deano:155,kenny:0,juanny:0}
+  },
+  {
+    season:"FC27",
+    sessionDate:"2026-12-04",
+    // EA match-level passing totals.
+    passes:{tyrone:216,baganor:66,deano:149,kenny:0,juanny:83}
+  },
   {
     season:"FC27",
     sessionDate:"2026-11-27",
